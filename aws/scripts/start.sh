@@ -1,31 +1,35 @@
 #!/usr/bin/env bash
 # =========================================================
 # start.sh - Levanta TODA la infraestructura en AWS
-#
-# Arquitectura desplegada (económica, pensada para AWS Academy):
-#   VPC propia + 2 subredes PÚBLICAS (sin NAT Gateway -> ahorra ~$32/mes)
-#   ALB (Application Load Balancer) -> enruta a 3 servicios
-#   ECS Cluster (Fargate, sin servidores que administrar)
-#     - servicio mysql-db     (contenedor mysql:8.0)
-#     - servicio ventas-backend
-#     - servicio despacho-backend
-#     - servicio frontend
-#   Credenciales de BD en SSM Parameter Store (SecureString, gratis)
-#
-# Uso:
-#   cd ProyectoExamenDevops/
-#   source ../aws-demo-scripts/00-config.sh
-#   bash ../aws-demo-scripts/start.sh
 # =========================================================
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/00-config.sh"
 
-# ===== NUEVO: timestamp de 6 dígitos para nombres únicos (máx 32 caracteres) =====
-TIMESTAMP=$(date +%s | tail -c 7)  # toma los últimos 6 dígitos (ej: 123456)
-ALB_NAME="${PROJECT}-alb-${TIMESTAMP}"   # ejemplo: proyecto-devops-alb-123456
-NLB_NAME="${PROJECT}-nlb-${TIMESTAMP}"   # ejemplo: proyecto-devops-nlb-123456
-echo "==> Usando nombres únicos: ALB=$ALB_NAME, NLB=$NLB_NAME"
+# ===== Limpiar .state anterior y empezar de cero =====
+rm -f "$SCRIPT_DIR/.state"
+
+# ===== NUEVO: timestamps para nombres únicos =====
+FULL_TIMESTAMP=$(date +%s)
+TIMESTAMP_6=${FULL_TIMESTAMP: -6}
+TIMESTAMP_4=${FULL_TIMESTAMP: -4}
+
+ALB_NAME="${PROJECT}-alb-${TIMESTAMP_6}"
+NLB_NAME="${PROJECT}-nlb-${TIMESTAMP_6}"
+
+TG_FRONTEND_NAME="${PROJECT}-tg-frontend${TIMESTAMP_4}"
+TG_VENTAS_NAME="${PROJECT}-tg-ventas${TIMESTAMP_4}"
+TG_DESPACHO_NAME="${PROJECT}-tg-despacho${TIMESTAMP_4}"
+TG_MYSQL_NAME="${PROJECT}-tg-mysql${TIMESTAMP_4}"
+
+echo "==> Nombres únicos: ALB=$ALB_NAME, NLB=$NLB_NAME, TGs con sufijo $TIMESTAMP_4"
+
+# ===== Limpiar target groups antiguos (por si quedaron huérfanos) =====
+echo "==> Limpiando target groups antiguos con prefijo ${PROJECT}-tg-"
+for tg_arn in $(aws elbv2 describe-target-groups --query "TargetGroups[?starts_with(TargetGroupName, '${PROJECT}-tg-')].TargetGroupArn" --output text 2>/dev/null); do
+  echo "   Eliminando target group antiguo: $tg_arn"
+  aws elbv2 delete-target-group --target-group-arn "$tg_arn" 2>/dev/null || true
+done
 
 echo "==> Cuenta AWS y región"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
@@ -58,11 +62,11 @@ EOF
     --policy-arn arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess 2>/dev/null || true
   EXEC_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/ecsTaskExecutionRole"
   TASK_ROLE_ARN="$EXEC_ROLE_ARN"
-  sleep 10 # dar tiempo a que el rol se propague
+  sleep 10
 fi
 
 # ---------------------------------------------------------
-# 2) ECR: crear repos y publicar imágenes
+# 2) ECR
 # ---------------------------------------------------------
 echo "==> Creando repositorios ECR"
 ECR_URI="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
@@ -86,16 +90,15 @@ docker build -t "$ECR_URI/$FRONTEND_IMAGE_NAME:latest" \
   --build-arg VITE_API_DESPACHO_URL="" \
   "$FRONTEND_DIR"
 docker push "$ECR_URI/$FRONTEND_IMAGE_NAME:latest"
-# Nota: las URLs del frontend se dejan vacías (rutas relativas) porque el
-# ALB expone todo bajo el mismo dominio/puerto (ver reglas de listener más abajo).
 
 # ---------------------------------------------------------
-# 3) RED: VPC + 2 subredes públicas + IGW
+# 3) RED
 # ---------------------------------------------------------
 echo "==> Creando VPC"
 VPC_ID=$(aws ec2 create-vpc --cidr-block "$VPC_CIDR" \
   --tag-specifications "ResourceType=vpc,Tags=[{Key=Name,Value=${PROJECT}-vpc}]" \
   --query 'Vpc.VpcId' --output text)
+echo "VPC_ID=$VPC_ID" >> "$SCRIPT_DIR/.state"
 aws ec2 modify-vpc-attribute --vpc-id "$VPC_ID" --enable-dns-hostnames "{\"Value\":true}"
 
 AZ_A=$(aws ec2 describe-availability-zones --query 'AvailabilityZones[0].ZoneName' --output text)
@@ -105,10 +108,13 @@ SUBNET_A=$(aws ec2 create-subnet --vpc-id "$VPC_ID" --cidr-block "$SUBNET_A_CIDR
   --availability-zone "$AZ_A" \
   --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=${PROJECT}-subnet-a}]" \
   --query 'Subnet.SubnetId' --output text)
+echo "SUBNET_A=$SUBNET_A" >> "$SCRIPT_DIR/.state"
+
 SUBNET_B=$(aws ec2 create-subnet --vpc-id "$VPC_ID" --cidr-block "$SUBNET_B_CIDR" \
   --availability-zone "$AZ_B" \
   --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=${PROJECT}-subnet-b}]" \
   --query 'Subnet.SubnetId' --output text)
+echo "SUBNET_B=$SUBNET_B" >> "$SCRIPT_DIR/.state"
 
 aws ec2 modify-subnet-attribute --subnet-id "$SUBNET_A" --map-public-ip-on-launch
 aws ec2 modify-subnet-attribute --subnet-id "$SUBNET_B" --map-public-ip-on-launch
@@ -116,35 +122,40 @@ aws ec2 modify-subnet-attribute --subnet-id "$SUBNET_B" --map-public-ip-on-launc
 IGW_ID=$(aws ec2 create-internet-gateway \
   --tag-specifications "ResourceType=internet-gateway,Tags=[{Key=Name,Value=${PROJECT}-igw}]" \
   --query 'InternetGateway.InternetGatewayId' --output text)
+echo "IGW_ID=$IGW_ID" >> "$SCRIPT_DIR/.state"
 aws ec2 attach-internet-gateway --vpc-id "$VPC_ID" --internet-gateway-id "$IGW_ID"
 
 RTB_ID=$(aws ec2 create-route-table --vpc-id "$VPC_ID" \
   --tag-specifications "ResourceType=route-table,Tags=[{Key=Name,Value=${PROJECT}-rtb}]" \
   --query 'RouteTable.RouteTableId' --output text)
+echo "RTB_ID=$RTB_ID" >> "$SCRIPT_DIR/.state"
 aws ec2 create-route --route-table-id "$RTB_ID" --destination-cidr-block 0.0.0.0/0 --gateway-id "$IGW_ID" >/dev/null
 aws ec2 associate-route-table --route-table-id "$RTB_ID" --subnet-id "$SUBNET_A" >/dev/null
 aws ec2 associate-route-table --route-table-id "$RTB_ID" --subnet-id "$SUBNET_B" >/dev/null
 
 # ---------------------------------------------------------
-# 4) SECURITY GROUPS (mínimo privilegio)
+# 4) SECURITY GROUPS
 # ---------------------------------------------------------
 echo "==> Creando Security Groups"
 SG_ALB=$(aws ec2 create-security-group --group-name "${PROJECT}-sg-alb" \
   --description "ALB - trafico publico HTTP" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+echo "SG_ALB=$SG_ALB" >> "$SCRIPT_DIR/.state"
 aws ec2 authorize-security-group-ingress --group-id "$SG_ALB" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null
 
 SG_APP=$(aws ec2 create-security-group --group-name "${PROJECT}-sg-app" \
   --description "Frontend y backends - solo desde el ALB" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+echo "SG_APP=$SG_APP" >> "$SCRIPT_DIR/.state"
 aws ec2 authorize-security-group-ingress --group-id "$SG_APP" --protocol tcp --port 80 --source-group "$SG_ALB" >/dev/null
 aws ec2 authorize-security-group-ingress --group-id "$SG_APP" --protocol tcp --port 8080 --source-group "$SG_ALB" >/dev/null
 aws ec2 authorize-security-group-ingress --group-id "$SG_APP" --protocol tcp --port 8081 --source-group "$SG_ALB" >/dev/null
 
 SG_DB=$(aws ec2 create-security-group --group-name "${PROJECT}-sg-db" \
   --description "MySQL - solo desde app" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+echo "SG_DB=$SG_DB" >> "$SCRIPT_DIR/.state"
 aws ec2 authorize-security-group-ingress --group-id "$SG_DB" --protocol tcp --port 3306 --source-group "$SG_APP" >/dev/null
 
 # ---------------------------------------------------------
-# 5) SECRETOS en SSM Parameter Store (gratis)
+# 5) SSM PARAMETERS
 # ---------------------------------------------------------
 echo "==> Guardando credenciales en SSM Parameter Store"
 aws ssm put-parameter --name "/${PROJECT}/db-username" --type String --value "$DB_USERNAME" --overwrite >/dev/null
@@ -157,29 +168,37 @@ echo "==> Creando clúster ECS"
 aws ecs create-cluster --cluster-name "${PROJECT}-cluster" >/dev/null
 
 # ---------------------------------------------------------
-# 7) ALB + Target Groups + Listener con reglas por path
+# 7) ALB + Target Groups + Listener
 # ---------------------------------------------------------
 echo "==> Creando ALB (nombre único: $ALB_NAME)"
 ALB_ARN=$(aws elbv2 create-load-balancer --name "$ALB_NAME" \
   --subnets "$SUBNET_A" "$SUBNET_B" --security-groups "$SG_ALB" --scheme internet-facing \
   --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+echo "ALB_ARN=$ALB_ARN" >> "$SCRIPT_DIR/.state"
 ALB_DNS=$(aws elbv2 describe-load-balancers --load-balancer-arns "$ALB_ARN" \
   --query 'LoadBalancers[0].DNSName' --output text)
 
-TG_FRONTEND=$(aws elbv2 create-target-group --name "${PROJECT}-tg-frontend" \
+echo "==> Creando Target Groups (nombres únicos)"
+TG_FRONTEND=$(aws elbv2 create-target-group --name "$TG_FRONTEND_NAME" \
   --protocol HTTP --port 80 --vpc-id "$VPC_ID" --target-type ip \
   --health-check-path /healthz --query 'TargetGroups[0].TargetGroupArn' --output text)
-TG_VENTAS=$(aws elbv2 create-target-group --name "${PROJECT}-tg-ventas" \
+echo "TG_FRONTEND=$TG_FRONTEND" >> "$SCRIPT_DIR/.state"
+
+TG_VENTAS=$(aws elbv2 create-target-group --name "$TG_VENTAS_NAME" \
   --protocol HTTP --port 8080 --vpc-id "$VPC_ID" --target-type ip \
   --health-check-path /actuator/health --query 'TargetGroups[0].TargetGroupArn' --output text)
-TG_DESPACHO=$(aws elbv2 create-target-group --name "${PROJECT}-tg-despacho" \
+echo "TG_VENTAS=$TG_VENTAS" >> "$SCRIPT_DIR/.state"
+
+TG_DESPACHO=$(aws elbv2 create-target-group --name "$TG_DESPACHO_NAME" \
   --protocol HTTP --port 8081 --vpc-id "$VPC_ID" --target-type ip \
   --health-check-path /actuator/health --query 'TargetGroups[0].TargetGroupArn' --output text)
+echo "TG_DESPACHO=$TG_DESPACHO" >> "$SCRIPT_DIR/.state"
 
 LISTENER_ARN=$(aws elbv2 create-listener --load-balancer-arn "$ALB_ARN" \
   --protocol HTTP --port 80 \
   --default-actions Type=forward,TargetGroupArn="$TG_FRONTEND" \
   --query 'Listeners[0].ListenerArn' --output text)
+echo "LISTENER_ARN=$LISTENER_ARN" >> "$SCRIPT_DIR/.state"
 
 aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 10 \
   --conditions Field=path-pattern,Values='/api/v1/ventas*' \
@@ -189,27 +208,26 @@ aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 20 \
   --actions Type=forward,TargetGroupArn="$TG_DESPACHO" >/dev/null
 
 # ---------------------------------------------------------
-# 7bis) NLB interno para mysql-db (reemplaza a Service Discovery)
+# 7bis) NLB interno para mysql-db
 # ---------------------------------------------------------
 echo "==> Creando NLB interno para mysql-db (nombre único: $NLB_NAME)"
 NLB_MYSQL_ARN=$(aws elbv2 create-load-balancer --name "$NLB_NAME" \
   --type network --scheme internal \
   --subnets "$SUBNET_A" "$SUBNET_B" \
   --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+echo "NLB_MYSQL_ARN=$NLB_MYSQL_ARN" >> "$SCRIPT_DIR/.state"
 NLB_MYSQL_DNS=$(aws elbv2 describe-load-balancers --load-balancer-arns "$NLB_MYSQL_ARN" \
   --query 'LoadBalancers[0].DNSName' --output text)
 
-TG_MYSQL=$(aws elbv2 create-target-group --name "${PROJECT}-tg-mysql" \
+TG_MYSQL=$(aws elbv2 create-target-group --name "$TG_MYSQL_NAME" \
   --protocol TCP --port 3306 --vpc-id "$VPC_ID" --target-type ip \
   --query 'TargetGroups[0].TargetGroupArn' --output text)
+echo "TG_MYSQL=$TG_MYSQL" >> "$SCRIPT_DIR/.state"
 
 aws elbv2 create-listener --load-balancer-arn "$NLB_MYSQL_ARN" \
   --protocol TCP --port 3306 \
   --default-actions Type=forward,TargetGroupArn="$TG_MYSQL" >/dev/null
 
-# Los NLB no tienen Security Group propio: el health check llega desde
-# la IP del nodo del NLB dentro de la VPC, no desde SG_APP. Por eso
-# hay que permitir el CIDR de la VPC completa hacia el puerto 3306.
 aws ec2 authorize-security-group-ingress --group-id "$SG_DB" --protocol tcp --port 3306 --cidr "$VPC_CIDR" >/dev/null
 
 echo "    NLB mysql-db DNS: $NLB_MYSQL_DNS"
@@ -293,27 +311,6 @@ aws ecs create-service --cluster "${PROJECT}-cluster" --service-name frontend-se
   --task-definition "$FRONTEND_IMAGE_NAME" --desired-count 1 --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_A,$SUBNET_B],securityGroups=[$SG_APP],assignPublicIp=ENABLED}" \
   --load-balancers "targetGroupArn=${TG_FRONTEND},containerName=${FRONTEND_IMAGE_NAME},containerPort=80" >/dev/null
-
-# ---------------------------------------------------------
-# 10) Guardar todos los IDs para el script de apagado (stop.sh)
-# ---------------------------------------------------------
-cat > "$SCRIPT_DIR/.state" <<EOF
-VPC_ID=$VPC_ID
-SUBNET_A=$SUBNET_A
-SUBNET_B=$SUBNET_B
-IGW_ID=$IGW_ID
-RTB_ID=$RTB_ID
-SG_ALB=$SG_ALB
-SG_APP=$SG_APP
-SG_DB=$SG_DB
-ALB_ARN=$ALB_ARN
-TG_FRONTEND=$TG_FRONTEND
-TG_VENTAS=$TG_VENTAS
-TG_DESPACHO=$TG_DESPACHO
-LISTENER_ARN=$LISTENER_ARN
-NLB_MYSQL_ARN=$NLB_MYSQL_ARN
-TG_MYSQL=$TG_MYSQL
-EOF
 
 echo ""
 echo "=========================================================="
