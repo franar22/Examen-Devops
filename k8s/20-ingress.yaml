@@ -1,0 +1,40 @@
+# Requiere tener instalado el AWS Load Balancer Controller en el clúster EKS.
+# Crea automáticamente un Application Load Balancer que enruta el tráfico:
+#   /            -> frontend
+#   /api/v1/ventas    -> ventas-backend
+#   /api/v1/despachos -> despacho-backend
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: proyecto-devops-ingress
+  namespace: proyecto-devops
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api/v1/ventas
+            pathType: Prefix
+            backend:
+              service:
+                name: ventas-backend
+                port:
+                  number: 8080
+          - path: /api/v1/despachos
+            pathType: Prefix
+            backend:
+              service:
+                name: despacho-backend
+                port:
+                  number: 8081
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

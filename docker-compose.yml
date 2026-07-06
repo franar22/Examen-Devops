@@ -1,0 +1,143 @@
+
+services:
+  # ---------------------------------------------------------
+  # Base de datos relacional (compartida por ambos backends,
+  # cada uno con su propia base de datos - ventas_db / despachos_db)
+  # ---------------------------------------------------------
+  mysql-db:
+    image: mysql:8.0
+    container_name: mysql-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - backend-net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------
+  # Backend: microservicio de Ventas
+  # ---------------------------------------------------------
+  ventas-backend:
+    build:
+      context: ./back-Ventas_SpringBoot/Springboot-API-REST
+      dockerfile: Dockerfile
+    image: proyecto-examen-devops/ventas-backend:local
+    container_name: ventas-backend
+    restart: unless-stopped
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+    environment:
+      DB_ENDPOINT: mysql-db
+      DB_PORT: 3306
+      DB_NAME: ${VENTAS_DB_NAME}
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      SERVER_PORT: 8080
+    ports:
+      - "${VENTAS_PORT}:8080"
+    networks:
+      - backend-net
+      - frontend-net
+
+  # ---------------------------------------------------------
+  # Backend: microservicio de Despachos
+  # ---------------------------------------------------------
+  despacho-backend:
+    build:
+      context: ./back-Despachos_SpringBoot/Springboot-API-REST-DESPACHO
+      dockerfile: Dockerfile
+    image: proyecto-examen-devops/despacho-backend:local
+    container_name: despacho-backend
+    restart: unless-stopped
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+    environment:
+      DB_ENDPOINT: mysql-db
+      DB_PORT: 3306
+      DB_NAME: ${DESPACHOS_DB_NAME}
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      SERVER_PORT: 8081
+    ports:
+      - "${DESPACHOS_PORT}:8081"
+    networks:
+      - backend-net
+      - frontend-net
+
+  # ---------------------------------------------------------
+  # Frontend: SPA React/Vite servida con Nginx
+  # ---------------------------------------------------------
+  frontend:
+    build:
+      context: ./front_despacho
+      dockerfile: Dockerfile
+      args:
+        VITE_API_VENTAS_URL: ${VITE_API_VENTAS_URL}
+        VITE_API_DESPACHO_URL: ${VITE_API_DESPACHO_URL}
+    image: proyecto-examen-devops/frontend:local
+    container_name: frontend
+    restart: unless-stopped
+    depends_on:
+      - ventas-backend
+      - despacho-backend
+    ports:
+      - "${FRONTEND_PORT}:80"
+    networks:
+      - frontend-net
+
+  # ---------------------------------------------------------
+  # Observabilidad: Prometheus (scrapea /actuator/prometheus)
+  # ---------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - backend-net
+    profiles:
+      - monitoring
+
+  # ---------------------------------------------------------
+  # Observabilidad: Grafana (dashboards sobre las metricas de Prometheus)
+  # ---------------------------------------------------------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - backend-net
+    profiles:
+      - monitoring
+
+networks:
+  backend-net:
+    driver: bridge
+  frontend-net:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  grafana_data:

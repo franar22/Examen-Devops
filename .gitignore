@@ -1,0 +1,24 @@
+# Entornos y secretos locales
+.env
+*.env.local
+
+# Backends (Maven)
+**/target/
+**/.mvn/wrapper/maven-wrapper.jar
+
+# Frontend (Node/Vite)
+**/node_modules/
+**/dist/
+**/.vite/
+
+# IDE / SO
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.log
+
+# Terraform (si se agrega infraestructura como código a futuro)
+**/.terraform/
+*.tfstate
+*.tfstate.backup

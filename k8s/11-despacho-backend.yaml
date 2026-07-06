@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: despacho-backend
+  namespace: proyecto-devops
+  labels:
+    app: despacho-backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: despacho-backend
+  template:
+    metadata:
+      labels:
+        app: despacho-backend
+    spec:
+      containers:
+        - name: despacho-backend
+          image: "<DOCKERHUB_NAMESPACE>/despacho-backend:latest"
+          ports:
+            - containerPort: 8081
+          env:
+            - name: DB_PORT
+              value: "3306"
+            - name: DB_NAME
+              value: "despachos_db"
+            - name: SERVER_PORT
+              value: "8081"
+            - name: DB_ENDPOINT
+              valueFrom:
+                secretKeyRef: { name: db-credentials, key: DB_ENDPOINT }
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef: { name: db-credentials, key: DB_USERNAME }
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: db-credentials, key: DB_PASSWORD }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits: { cpu: "500m", memory: "512Mi" }
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: 8081 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: 8081 }
+            initialDelaySeconds: 45
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: despacho-backend
+  namespace: proyecto-devops
+spec:
+  selector:
+    app: despacho-backend
+  ports:
+    - port: 8081
+      targetPort: 8081
+  type: ClusterIP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: despacho-backend-hpa
+  namespace: proyecto-devops
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: despacho-backend
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

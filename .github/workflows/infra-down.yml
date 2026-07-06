@@ -1,0 +1,42 @@
+name: AWS - Apagar infraestructura (manual)
+
+# Se dispara a mano desde GitHub -> Actions -> "AWS - Apagar infraestructura" -> Run workflow.
+# IMPORTANTE: correr esto siempre al terminar la demo/defensa para no seguir gastando crédito.
+on:
+  workflow_dispatch:
+    inputs:
+      delete_ecr:
+        description: "¿Eliminar también los repositorios ECR con las imágenes?"
+        type: boolean
+        default: false
+
+jobs:
+  stop-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descargar el estado guardado por el workflow de arranque
+        uses: actions/download-artifact@v4
+        with:
+          name: aws-infra-state
+          path: aws/scripts/
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Dar permisos de ejecución a los scripts
+        run: chmod +x aws/scripts/*.sh
+
+      - name: Apagar y eliminar toda la infraestructura
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          DELETE_ECR: ${{ inputs.delete_ecr }}
+        run: |
+          source aws/scripts/00-config.sh
+          bash aws/scripts/stop.sh

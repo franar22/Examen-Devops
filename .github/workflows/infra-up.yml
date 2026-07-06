@@ -1,0 +1,38 @@
+name: AWS - Levantar infraestructura (manual)
+
+# Se dispara a mano desde GitHub -> Actions -> "AWS - Levantar infraestructura" -> Run workflow.
+# Usa los Secrets del repositorio, no requiere configurar nada en tu computador.
+on:
+  workflow_dispatch:
+
+jobs:
+  start-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Dar permisos de ejecución a los scripts
+        run: chmod +x aws/scripts/*.sh
+
+      - name: Levantar infraestructura completa en AWS
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: |
+          source aws/scripts/00-config.sh
+          bash aws/scripts/start.sh
+
+      - name: Guardar estado de la infraestructura (para poder apagarla después)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-infra-state
+          path: aws/scripts/.state
+          retention-days: 7

@@ -1,0 +1,42 @@
+{
+  "family": "despacho-backend",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskRole",
+  "containerDefinitions": [
+    {
+      "name": "despacho-backend",
+      "image": "<DOCKERHUB_NAMESPACE>/despacho-backend:latest",
+      "portMappings": [{ "containerPort": 8081, "protocol": "tcp" }],
+      "essential": true,
+      "environment": [
+        { "name": "DB_PORT", "value": "3306" },
+        { "name": "DB_NAME", "value": "despachos_db" },
+        { "name": "SERVER_PORT", "value": "8081" }
+      ],
+      "secrets": [
+        { "name": "DB_ENDPOINT", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:proyecto/db-endpoint" },
+        { "name": "DB_USERNAME", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:proyecto/db-username" },
+        { "name": "DB_PASSWORD", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:proyecto/db-password" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/despacho-backend",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "ventas"
+        }
+      },
+      "healthCheck": {
+        "command": ["CMD-SHELL", "wget -q --spider http://localhost:8081/actuator/health || exit 1"],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 40
+      }
+    }
+  ]
+}

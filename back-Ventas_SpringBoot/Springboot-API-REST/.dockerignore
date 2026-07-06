@@ -1,0 +1,21 @@
+# Control de versiones
+.git/
+.gitignore
+.gitattributes
+
+# Configuración local / IDE
+.env
+*.iml
+.idea/
+.vscode/
+.settings/
+*.log
+
+# Build local (se regenera dentro del contenedor)
+target/
+*.class
+
+# Archivos temporales
+*.swp
+*~
+.DS_Store

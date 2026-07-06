@@ -1,0 +1,211 @@
+name: CI/CD - Proyecto Examen DevOps
+
+# Se ejecuta en cada push/PR a main, y permite lanzarlo manualmente para la defensa
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  VENTAS_IMAGE_NAME: ventas-backend
+  DESPACHO_IMAGE_NAME: despacho-backend
+  FRONTEND_IMAGE_NAME: frontend
+
+jobs:
+  # =========================================================
+  # 1) BUILD + TEST - Backend Ventas
+  # =========================================================
+  test-ventas:
+    name: Build & Test - Backend Ventas
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: back-Ventas_SpringBoot/Springboot-API-REST
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Compilar y ejecutar pruebas unitarias
+        run: mvn -B clean verify
+
+  # =========================================================
+  # 2) BUILD + TEST - Backend Despachos
+  # =========================================================
+  test-despacho:
+    name: Build & Test - Backend Despachos
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: back-Despachos_SpringBoot/Springboot-API-REST-DESPACHO
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Compilar y ejecutar pruebas unitarias
+        run: mvn -B clean verify
+
+  # =========================================================
+  # 3) BUILD + LINT - Frontend
+  # =========================================================
+  test-frontend:
+    name: Build & Lint - Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front_despacho
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: front_despacho/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build de producción
+        run: npm run build
+
+  # =========================================================
+  # 4) BUILD IMAGENES + PUSH AL REGISTRO (solo en main)
+  # =========================================================
+  build-and-push:
+    name: Build & Push imagenes Docker
+    needs: [test-ventas, test-despacho, test-frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.vars.outputs.sha_short }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Definir tag de imagen (short SHA)
+        id: vars
+        run: echo "sha_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login en Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Crear repositorios ECR si no existen
+        run: |
+          for repo in "${{ env.VENTAS_IMAGE_NAME }}" "${{ env.DESPACHO_IMAGE_NAME }}" "${{ env.FRONTEND_IMAGE_NAME }}"; do
+            aws ecr describe-repositories --repository-names "$repo" --region "${{ secrets.AWS_REGION }}" >/dev/null 2>&1 \
+              || aws ecr create-repository --repository-name "$repo" --region "${{ secrets.AWS_REGION }}" >/dev/null
+          done
+
+      - name: Build & push - backend Ventas
+        uses: docker/build-push-action@v5
+        with:
+          context: ./back-Ventas_SpringBoot/Springboot-API-REST
+          push: true
+          tags: |
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.VENTAS_IMAGE_NAME }}:${{ steps.vars.outputs.sha_short }}
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.VENTAS_IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build & push - backend Despachos
+        uses: docker/build-push-action@v5
+        with:
+          context: ./back-Despachos_SpringBoot/Springboot-API-REST-DESPACHO
+          push: true
+          tags: |
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.DESPACHO_IMAGE_NAME }}:${{ steps.vars.outputs.sha_short }}
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.DESPACHO_IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build & push - frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./front_despacho
+          push: true
+          build-args: |
+            VITE_API_VENTAS_URL=${{ vars.VITE_API_VENTAS_URL }}
+            VITE_API_DESPACHO_URL=${{ vars.VITE_API_DESPACHO_URL }}
+          tags: |
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.FRONTEND_IMAGE_NAME }}:${{ steps.vars.outputs.sha_short }}
+            ${{ steps.ecr-login.outputs.registry }}/${{ env.FRONTEND_IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # =========================================================
+  # 5) DEPLOY - AWS ECS (Fargate). Requiere secrets de AWS configurados.
+  #    Si el equipo usa EKS en vez de ECS, ver docs/CI-CD.md para el
+  #    job equivalente con kubectl / helm.
+  # =========================================================
+  deploy:
+    name: Deploy a AWS ECS
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Forzar nuevo despliegue en ECS - Ventas
+        run: |
+          aws ecs update-service \
+            --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+            --service ventas-backend-service \
+            --force-new-deployment
+
+      - name: Forzar nuevo despliegue en ECS - Despachos
+        run: |
+          aws ecs update-service \
+            --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+            --service despacho-backend-service \
+            --force-new-deployment
+
+      - name: Forzar nuevo despliegue en ECS - Frontend
+        run: |
+          aws ecs update-service \
+            --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+            --service frontend-service \
+            --force-new-deployment
+
+      - name: Esperar estabilizacion de servicios
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+            --services ventas-backend-service despacho-backend-service frontend-service
