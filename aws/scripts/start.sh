@@ -183,6 +183,39 @@ aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 20 \
   --actions Type=forward,TargetGroupArn="$TG_DESPACHO" >/dev/null
 
 # ---------------------------------------------------------
+# 7bis) NLB interno para mysql-db (reemplaza a Service Discovery)
+#   En AWS Academy / Learner Lab el LabRole NO tiene permisos de
+#   servicediscovery:*, así que en vez de Cloud Map usamos un
+#   Network Load Balancer interno (usa permisos elbv2, los mismos
+#   que ya usa el ALB público) para que ventas/despacho encuentren
+#   a mysql-db por un DNS name fijo.
+# ---------------------------------------------------------
+echo "==> Creando NLB interno para mysql-db"
+NLB_MYSQL_ARN=$(aws elbv2 create-load-balancer --name "${PROJECT}-nlb-mysql" \
+  --type network --scheme internal \
+  --subnets "$SUBNET_A" "$SUBNET_B" \
+  --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+NLB_MYSQL_DNS=$(aws elbv2 describe-load-balancers --load-balancer-arns "$NLB_MYSQL_ARN" \
+  --query 'LoadBalancers[0].DNSName' --output text)
+
+TG_MYSQL=$(aws elbv2 create-target-group --name "${PROJECT}-tg-mysql" \
+  --protocol TCP --port 3306 --vpc-id "$VPC_ID" --target-type ip \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)
+
+aws elbv2 create-listener --load-balancer-arn "$NLB_MYSQL_ARN" \
+  --protocol TCP --port 3306 \
+  --default-actions Type=forward,TargetGroupArn="$TG_MYSQL" >/dev/null
+
+# Los NLB no tienen Security Group propio: el health check llega desde
+# la IP del nodo del NLB dentro de la VPC, no desde SG_APP. Por eso
+# hay que permitir el CIDR de la VPC completa hacia el puerto 3306.
+aws ec2 authorize-security-group-ingress --group-id "$SG_DB" --protocol tcp --port 3306 --cidr "$VPC_CIDR" >/dev/null
+
+echo "    NLB mysql-db DNS: $NLB_MYSQL_DNS"
+echo "    (el NLB tarda un par de minutos en quedar 'active', por eso el sleep de más abajo)"
+sleep 60
+
+# ---------------------------------------------------------
 # 8) TASK DEFINITIONS + SERVICIOS
 # ---------------------------------------------------------
 echo "==> Registrando task definitions"
@@ -227,36 +260,20 @@ register_task "mysql-db" "mysql:8.0" 3306 \
   "$DB_SECRETS" "$MYSQL_TASK_CPU" "$MYSQL_TASK_MEM"
 
 register_task "$VENTAS_IMAGE_NAME" "$ECR_URI/$VENTAS_IMAGE_NAME:latest" 8080 \
-  '[{"name":"DB_ENDPOINT","value":"mysql-db.'"$PROJECT"'.local"},{"name":"DB_PORT","value":"3306"},{"name":"DB_NAME","value":"'"$DB_NAME_VENTAS"'"},{"name":"SERVER_PORT","value":"8080"}]' \
+  '[{"name":"DB_ENDPOINT","value":"'"$NLB_MYSQL_DNS"'"},{"name":"DB_PORT","value":"3306"},{"name":"DB_NAME","value":"'"$DB_NAME_VENTAS"'"},{"name":"SERVER_PORT","value":"8080"}]' \
   "$DB_SECRETS" "$TASK_CPU" "$TASK_MEM"
 
 register_task "$DESPACHO_IMAGE_NAME" "$ECR_URI/$DESPACHO_IMAGE_NAME:latest" 8081 \
-  '[{"name":"DB_ENDPOINT","value":"mysql-db.'"$PROJECT"'.local"},{"name":"DB_PORT","value":"3306"},{"name":"DB_NAME","value":"'"$DB_NAME_DESPACHOS"'"},{"name":"SERVER_PORT","value":"8081"}]' \
+  '[{"name":"DB_ENDPOINT","value":"'"$NLB_MYSQL_DNS"'"},{"name":"DB_PORT","value":"3306"},{"name":"DB_NAME","value":"'"$DB_NAME_DESPACHOS"'"},{"name":"SERVER_PORT","value":"8081"}]' \
   "$DB_SECRETS" "$TASK_CPU" "$TASK_MEM"
 
 register_task "$FRONTEND_IMAGE_NAME" "$ECR_URI/$FRONTEND_IMAGE_NAME:latest" 80 '[]' '[]' "$TASK_CPU" "$TASK_MEM"
-
-# ---------------------------------------------------------
-# 9) Service Discovery (Cloud Map) para que los backends
-#    encuentren a mysql-db por nombre (mysql-db.proyecto-devops.local)
-# ---------------------------------------------------------
-echo "==> Creando namespace de Service Discovery"
-NAMESPACE_ID=$(aws servicediscovery create-private-dns-namespace \
-  --name "${PROJECT}.local" --vpc "$VPC_ID" \
-  --query 'OperationId' --output text)
-sleep 15
-NAMESPACE_ID=$(aws servicediscovery list-namespaces \
-  --query "Namespaces[?Name=='${PROJECT}.local'].Id" --output text)
-SD_SERVICE_ID=$(aws servicediscovery create-service --name mysql-db \
-  --dns-config "NamespaceId=${NAMESPACE_ID},DnsRecords=[{Type=A,TTL=10}]" \
-  --query 'Service.Id' --output text)
-SD_SERVICE_ARN=$(aws servicediscovery get-service --id "$SD_SERVICE_ID" --query 'Service.Arn' --output text)
 
 echo "==> Creando servicios ECS"
 aws ecs create-service --cluster "${PROJECT}-cluster" --service-name mysql-db-service \
   --task-definition mysql-db --desired-count 1 --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_A],securityGroups=[$SG_DB],assignPublicIp=ENABLED}" \
-  --service-registries "registryArn=${SD_SERVICE_ARN}" >/dev/null
+  --load-balancers "targetGroupArn=${TG_MYSQL},containerName=mysql-db,containerPort=3306" >/dev/null
 
 echo "==> Esperando que MySQL este 'running' antes de levantar los backends..."
 sleep 45
@@ -293,8 +310,8 @@ TG_FRONTEND=$TG_FRONTEND
 TG_VENTAS=$TG_VENTAS
 TG_DESPACHO=$TG_DESPACHO
 LISTENER_ARN=$LISTENER_ARN
-NAMESPACE_ID=$NAMESPACE_ID
-SD_SERVICE_ID=$SD_SERVICE_ID
+NLB_MYSQL_ARN=$NLB_MYSQL_ARN
+TG_MYSQL=$TG_MYSQL
 EOF
 
 echo ""

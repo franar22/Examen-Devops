@@ -29,9 +29,11 @@ done
 echo "==> Esperando a que las tareas terminen..."
 sleep 20
 
-echo "==> Eliminando Service Discovery"
-aws servicediscovery delete-service --id "$SD_SERVICE_ID" >/dev/null 2>&1
-aws servicediscovery delete-namespace --id "$NAMESPACE_ID" >/dev/null 2>&1
+echo "==> Eliminando NLB interno de mysql-db"
+aws elbv2 delete-load-balancer --load-balancer-arn "$NLB_MYSQL_ARN" >/dev/null 2>&1
+echo "    esperando a que el NLB termine de eliminarse..."
+sleep 30
+aws elbv2 delete-target-group --target-group-arn "$TG_MYSQL" >/dev/null 2>&1
 
 echo "==> Eliminando clúster ECS"
 aws ecs delete-cluster --cluster "${PROJECT}-cluster" >/dev/null 2>&1
