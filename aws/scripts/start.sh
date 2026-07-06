@@ -21,10 +21,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/00-config.sh"
 
-# ===== NUEVO: timestamp para nombres únicos =====
-TIMESTAMP=$(date +%s)
-ALB_NAME="${PROJECT}-alb-${TIMESTAMP}"
-NLB_NAME="${PROJECT}-nlb-mysql-${TIMESTAMP}"
+# ===== NUEVO: timestamp de 6 dígitos para nombres únicos (máx 32 caracteres) =====
+TIMESTAMP=$(date +%s | tail -c 7)  # toma los últimos 6 dígitos (ej: 123456)
+ALB_NAME="${PROJECT}-alb-${TIMESTAMP}"   # ejemplo: proyecto-devops-alb-123456
+NLB_NAME="${PROJECT}-nlb-${TIMESTAMP}"   # ejemplo: proyecto-devops-nlb-123456
 echo "==> Usando nombres únicos: ALB=$ALB_NAME, NLB=$NLB_NAME"
 
 echo "==> Cuenta AWS y región"
