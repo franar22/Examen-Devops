@@ -21,6 +21,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/00-config.sh"
 
+# ===== NUEVO: timestamp para nombres únicos =====
+TIMESTAMP=$(date +%s)
+ALB_NAME="${PROJECT}-alb-${TIMESTAMP}"
+NLB_NAME="${PROJECT}-nlb-mysql-${TIMESTAMP}"
+echo "==> Usando nombres únicos: ALB=$ALB_NAME, NLB=$NLB_NAME"
+
 echo "==> Cuenta AWS y región"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 echo "Account: $ACCOUNT_ID | Región: $AWS_REGION"
@@ -153,8 +159,8 @@ aws ecs create-cluster --cluster-name "${PROJECT}-cluster" >/dev/null
 # ---------------------------------------------------------
 # 7) ALB + Target Groups + Listener con reglas por path
 # ---------------------------------------------------------
-echo "==> Creando ALB"
-ALB_ARN=$(aws elbv2 create-load-balancer --name "${PROJECT}-alb" \
+echo "==> Creando ALB (nombre único: $ALB_NAME)"
+ALB_ARN=$(aws elbv2 create-load-balancer --name "$ALB_NAME" \
   --subnets "$SUBNET_A" "$SUBNET_B" --security-groups "$SG_ALB" --scheme internet-facing \
   --query 'LoadBalancers[0].LoadBalancerArn' --output text)
 ALB_DNS=$(aws elbv2 describe-load-balancers --load-balancer-arns "$ALB_ARN" \
@@ -184,14 +190,9 @@ aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 20 \
 
 # ---------------------------------------------------------
 # 7bis) NLB interno para mysql-db (reemplaza a Service Discovery)
-#   En AWS Academy / Learner Lab el LabRole NO tiene permisos de
-#   servicediscovery:*, así que en vez de Cloud Map usamos un
-#   Network Load Balancer interno (usa permisos elbv2, los mismos
-#   que ya usa el ALB público) para que ventas/despacho encuentren
-#   a mysql-db por un DNS name fijo.
 # ---------------------------------------------------------
-echo "==> Creando NLB interno para mysql-db"
-NLB_MYSQL_ARN=$(aws elbv2 create-load-balancer --name "${PROJECT}-nlb-mysql" \
+echo "==> Creando NLB interno para mysql-db (nombre único: $NLB_NAME)"
+NLB_MYSQL_ARN=$(aws elbv2 create-load-balancer --name "$NLB_NAME" \
   --type network --scheme internal \
   --subnets "$SUBNET_A" "$SUBNET_B" \
   --query 'LoadBalancers[0].LoadBalancerArn' --output text)
