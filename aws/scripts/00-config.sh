@@ -24,13 +24,16 @@ export SUBNET_A_CIDR="${SUBNET_A_CIDR:-10.20.1.0/24}"
 export SUBNET_B_CIDR="${SUBNET_B_CIDR:-10.20.2.0/24}"
 
 # --- Base de datos ---
-# Contraseña fija de ejemplo para no tener que editar nada: se guarda cifrada
-# en SSM Parameter Store (SecureString), nunca queda en texto plano en el repo.
-# Puedes cambiarla via el secret DB_PASSWORD en GitHub si quieres una propia.
+# La misma contraseña se usa para root, app_user y los backends.
+# Si la cambias, actualiza también el archivo .env local.
 export DB_NAME_VENTAS="${DB_NAME_VENTAS:-ventas_db}"
 export DB_NAME_DESPACHOS="${DB_NAME_DESPACHOS:-despachos_db}"
 export DB_USERNAME="${DB_USERNAME:-app_user}"
 export DB_PASSWORD="${DB_PASSWORD:-dbpassword22}"
+
+# Variables específicas para MySQL (se usan en start.sh)
+export MYSQL_USER="${MYSQL_USER:-$DB_USERNAME}"
+export MYSQL_PASSWORD="${MYSQL_PASSWORD:-$DB_PASSWORD}"
 
 # --- Imágenes ---
 # Se construyen y publican en Amazon ECR (capa gratuita: 500MB-1GB/mes).

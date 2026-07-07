@@ -274,9 +274,11 @@ EOF
 
 DB_SECRETS='[{"name":"DB_USERNAME","valueFrom":"arn:aws:ssm:'"$AWS_REGION"':'"$ACCOUNT_ID"':parameter/'"$PROJECT"'/db-username"},{"name":"DB_PASSWORD","valueFrom":"arn:aws:ssm:'"$AWS_REGION"':'"$ACCOUNT_ID"':parameter/'"$PROJECT"'/db-password"}]'
 
+# -------- MODIFICACIÓN CLAVE: agregar MYSQL_USER y MYSQL_PASSWORD --------
 register_task "mysql-db" "mysql:8.0" 3306 \
-  '[{"name":"MYSQL_DATABASE","value":"'"$DB_NAME_VENTAS"'"},{"name":"MYSQL_ROOT_PASSWORD","value":"'"$DB_PASSWORD"'"}]' \
+  '[{"name":"MYSQL_DATABASE","value":"'"$DB_NAME_VENTAS"'"},{"name":"MYSQL_ROOT_PASSWORD","value":"'"$DB_PASSWORD"'"},{"name":"MYSQL_USER","value":"'"$DB_USERNAME"'"},{"name":"MYSQL_PASSWORD","value":"'"$DB_PASSWORD"'"}]' \
   "$DB_SECRETS" "$MYSQL_TASK_CPU" "$MYSQL_TASK_MEM"
+# ------------------------------------------------------------------------
 
 register_task "$VENTAS_IMAGE_NAME" "$ECR_URI/$VENTAS_IMAGE_NAME:latest" 8080 \
   '[{"name":"DB_ENDPOINT","value":"'"$NLB_MYSQL_DNS"'"},{"name":"DB_PORT","value":"3306"},{"name":"DB_NAME","value":"'"$DB_NAME_VENTAS"'"},{"name":"SERVER_PORT","value":"8080"}]' \
